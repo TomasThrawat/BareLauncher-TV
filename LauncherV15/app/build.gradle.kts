@@ -1,4 +1,6 @@
 import com.android.build.api.variant.FilterConfiguration.FilterType.ABI
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
     alias(libs.plugins.android.application)
@@ -89,6 +91,13 @@ android {
         xmlReport          = true
         lintConfig         = file("lint.xml")
         disable += setOf("SyntheticAccessor")
+    }
+}
+
+// Keep Kotlin bytecode aligned with the Java 17 target above.
+tasks.withType<KotlinCompile>().configureEach {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
