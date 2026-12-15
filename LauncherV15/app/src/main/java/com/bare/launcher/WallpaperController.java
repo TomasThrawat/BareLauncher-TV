@@ -25,6 +25,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Encapsulates everything wallpaper-related: bitmap loading, sub-sampling,
@@ -122,8 +123,9 @@ final class WallpaperController {
 
     // ── Internal state ────────────────────────────────────────────────────
     private final ThreadPoolExecutor      executor;
-    private final AtomicBoolean           systemLoading  = new AtomicBoolean(false);
     private final AtomicBoolean           userLoading    = new AtomicBoolean(false);
+    /** Each new image/system request invalidates any older asynchronous result. */
+    private final AtomicInteger           requestGeneration = new AtomicInteger(0);
     /** Volatile because the executor thread reads them inside
      *  {@link #wpDrawable} / {@link #calcSampleSize}. Without volatile,
      *  weak-memory-model CPUs could observe stale zeros and produce a
@@ -326,7 +328,10 @@ final class WallpaperController {
      *  snapshotted (see class javadoc — it's already fast and snapshotting
      *  introduces a staleness window we'd have to detect). */
     void loadSystem() {
-        if (!systemLoading.compareAndSet(false, true)) return;
+        // Every request supersedes prior image/system work. The single-thread
+        // executor serializes decodes; stale results are discarded by generation.
+        final int generation = requestGeneration.incrementAndGet();
+        userLoading.set(false);
         executor.execute(() -> {
             Bitmap bmp = null;
             try {
@@ -348,8 +353,18 @@ final class WallpaperController {
             // Promote the ARGB to HARDWARE for display. The ARGB is
             // recycled inside the helper on success.
             final Bitmap fb = toHardwareOrSelf(bmp);
-            systemLoading.set(false);
-            if (!destroyed) host.runOnUiThread(() -> { if (fb != null) crossfade(fb); });
+            if (fb == null) return;
+            if (destroyed || generation != requestGeneration.get()) {
+                if (!fb.isRecycled()) fb.recycle();
+                return;
+            }
+            host.runOnUiThread(() -> {
+                if (destroyed || generation != requestGeneration.get()) {
+                    if (!fb.isRecycled()) fb.recycle();
+                    return;
+                }
+                crossfade(fb);
+            });
         });
     }
 
@@ -363,11 +378,19 @@ final class WallpaperController {
      * surfaces a toast.
      */
     void applyFromUri(Uri uri) {
-        decodeAndCrossfade(uri);
+        final int generation = requestGeneration.incrementAndGet();
+        userLoading.set(false);
+        decodeAndCrossfade(uri, generation);
+    }
+
+    /** Invalidate an older decode before a video wallpaper takes over. */
+    void cancelPendingLoads() {
+        requestGeneration.incrementAndGet();
+        userLoading.set(false);
     }
 
     /** Decode the selected wallpaper and store it for the next launch. */
-    private void decodeAndCrossfade(Uri uri) {
+    private void decodeAndCrossfade(Uri uri, int generation) {
         if (!userLoading.compareAndSet(false, true)) return;
         executor.execute(() -> {
             Bitmap argb = null;
@@ -378,7 +401,7 @@ final class WallpaperController {
                     BitmapFactory.decodeStream(is, null, opts);
                 }
                 if (opts.outWidth <= 0 || opts.outHeight <= 0) {
-                    userLoading.set(false);
+                    if (generation == requestGeneration.get()) userLoading.set(false);
                     return;
                 }
                 opts.inSampleSize       = calcSampleSize(opts.outWidth, opts.outHeight);
@@ -396,14 +419,28 @@ final class WallpaperController {
             } catch (Exception | OutOfMemoryError ignored) {
                 argb = null;
             }
+            // A newer selection (especially a video) supersedes this decode.
+            if (destroyed || generation != requestGeneration.get()) {
+                if (argb != null && !argb.isRecycled()) argb.recycle();
+                return;
+            }
             // High-quality downscale + center-crop to the exact panel size.
             if (argb != null) argb = scaleToScreenCrop(argb);
             // Cache the selected wallpaper for immediate cold-start rendering.
-            if (argb != null && !destroyed) writeSnapshotBestEffort(argb);
+            if (argb != null && !destroyed && generation == requestGeneration.get())
+                writeSnapshotBestEffort(argb);
             // Promote to HARDWARE for display.
             final Bitmap fb = toHardwareOrSelf(argb);
+            if (generation != requestGeneration.get()) {
+                if (fb != null && !fb.isRecycled()) fb.recycle();
+                return;
+            }
             userLoading.set(false);
             if (!destroyed) host.runOnUiThread(() -> {
+                if (destroyed || generation != requestGeneration.get()) {
+                    if (fb != null && !fb.isRecycled()) fb.recycle();
+                    return;
+                }
                 if (fb != null) {
                     crossfade(fb);
                     prefs.edit().putString(prefKeyUri, uri.toString()).apply();

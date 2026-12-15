@@ -46,6 +46,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.ViewTreeObserver;
+import android.view.TextureView;
 import android.view.Window;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.Interpolator;
@@ -233,7 +234,9 @@ public class LauncherActivity extends Activity {
     // bitmap mutation goes through the controller.
     private ImageView          wallpaperFront;
     private ImageView          wallpaperBack;
+    private TextureView        wallpaperVideo;
     private WallpaperController wallpaperCtl;
+    private VideoWallpaperController videoWallpaperCtl;
     private TextView           clockView;
     private View               netBtn;
     /** Live WiFi-connected state driving the netBtn glyph (filled when
@@ -1424,6 +1427,7 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (videoWallpaperCtl != null) videoWallpaperCtl.onResume();
         // Mark resumed BEFORE any of the receiver-touching helpers below
         // so a package broadcast that fires during the resume transition
         // sees us as resumed and schedules its reconcile normally instead
@@ -1542,6 +1546,7 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (videoWallpaperCtl != null) videoWallpaperCtl.onPause();
         // Mark paused FIRST so a package broadcast that fires during the
         // pause transition takes the paused-skip path. The order pairs
         // with {@link #onResume}'s "set false first" so the receiver
@@ -1652,11 +1657,13 @@ public class LauncherActivity extends Activity {
         // the user navigates away.
         RecyclingShelfView sd = shelf;
         if (sd != null) sd.removeCallbacks(pkgReloadRunnable);
+        // Release video decoding and its Surface before the wallpaper views
+        // are detached; playback never survives the launcher activity.
+        if (videoWallpaperCtl != null) { videoWallpaperCtl.onDestroy(); videoWallpaperCtl = null; }
         // Wallpaper teardown — controller recycles its own bitmaps and
-        // clears the ImageView drawables. Keeps the activity from having
-        // to know about wallpaper memory hygiene at all.
+        // clears the ImageView drawables.
         if (wallpaperCtl != null) { wallpaperCtl.releaseBitmaps(); wallpaperCtl = null; }
-        wallpaperFront = null; wallpaperBack = null; clockView = null; shelf = null;
+        wallpaperFront = null; wallpaperBack = null; wallpaperVideo = null; clockView = null; shelf = null;
         drawer = null;
         netBtn = null; ringView = null; root = null;
         mapperBtnView = null;
@@ -1882,6 +1889,15 @@ public class LauncherActivity extends Activity {
         // so the new wallpaper becomes the FRONT for the next change.
         root.addView(wallpaperBack);
 
+        // TextureView participates in the normal view z-order, so app icons,
+        // clock and settings stay above the moving wallpaper (unlike a
+        // SurfaceView, which can punch through sibling views on some TVs).
+        wallpaperVideo = new TextureView(this);
+        wallpaperVideo.setLayoutParams(new FrameLayout.LayoutParams(MATCH, MATCH));
+        wallpaperVideo.setBackgroundColor(Color.BLACK);
+        wallpaperVideo.setVisibility(View.GONE);
+        root.addView(wallpaperVideo);
+
         wallpaperFront = new ImageView(this);
         wallpaperFront.setLayoutParams(new FrameLayout.LayoutParams(MATCH, MATCH));
         wallpaperFront.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -1901,14 +1917,19 @@ public class LauncherActivity extends Activity {
                 screenW, screenH,
                 FOCUS_EASE,
                 this::showToast);
-        // Cold-start snapshot pre-paint. Synchronous on the UI thread —
-        // we are still inside buildLayout (called from setContentView,
-        // before any vsync), so a ~30-50 ms decode is invisible to the
-        // user and makes the wallpaper appear in the very first frame.
-        // {@link #loadWallpaper()} called later in onCreate is then a
-        // no-op (the controller's loadStored short-circuits when the
-        // snapshot pre-painted) — no second decode, no flicker.
-        wallpaperCtl.loadSnapshotSync();
+        videoWallpaperCtl = new VideoWallpaperController(
+                this, prefs, KEY_WP_URI, wallpaperVideo,
+                wallpaperFront, wallpaperBack,
+                this::loadWallpaper, this::showToast);
+        // Do not paint an old still-image snapshot over a persisted video.
+        String storedWallpaper = prefs.getString(KEY_WP_URI, null);
+        boolean storedVideo = storedWallpaper != null
+                && VideoWallpaperController.isVideoUri(this, Uri.parse(storedWallpaper));
+        if (!storedVideo) {
+            // Cold-start snapshot pre-paint. Synchronous on the UI thread —
+            // we are still inside buildLayout, before the first vsync.
+            wallpaperCtl.loadSnapshotSync();
+        }
 
         shelf = new RecyclingShelfView(this);
         FrameLayout.LayoutParams shelfLp = new FrameLayout.LayoutParams(MATCH, cellHpx);
@@ -8429,21 +8450,36 @@ public class LauncherActivity extends Activity {
     // forwards the four lifecycle / interaction calls below.
 
     private void loadWallpaper() {
+        if (videoWallpaperCtl != null && videoWallpaperCtl.loadStored()) return;
         if (wallpaperCtl != null) wallpaperCtl.loadStored();
     }
 
     private void loadSystemWallpaper() {
+        if (videoWallpaperCtl != null) videoWallpaperCtl.stopAndClear();
         if (wallpaperCtl != null) wallpaperCtl.loadSystem();
     }
 
     private void applyWallpaperFromUri(Uri uri) {
-        if (wallpaperCtl != null) wallpaperCtl.applyFromUri(uri);
+        if (VideoWallpaperController.isVideoUri(this, uri)) {
+            // Invalidate an older image/system decode so it cannot paint over
+            // the selected video when its asynchronous load finishes later.
+            if (wallpaperCtl != null) wallpaperCtl.cancelPendingLoads();
+            if (videoWallpaperCtl != null) videoWallpaperCtl.applyFromUri(uri);
+            return;
+        }
+        if (videoWallpaperCtl != null) videoWallpaperCtl.stopAndClear();
+        if (wallpaperCtl != null) {
+            wallpaperCtl.resetUserLoadingGuard();
+            wallpaperCtl.applyFromUri(uri);
+        }
     }
 
     @SuppressWarnings("deprecation")
     private void openStoragePicker() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.setType("image/*"); i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "image/*", "video/*" });
+        i.addCategory(Intent.CATEGORY_OPENABLE);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         try { startActivityForResult(i, REQ_PICK_WP); }
         catch (Exception e) { showToast(getString(R.string.toast_no_file_picker)); }
@@ -8568,12 +8604,17 @@ public class LauncherActivity extends Activity {
         if (req == REQ_PICK_WP && res == RESULT_OK && data != null) {
             Uri uri = data.getData();
             if (uri != null) {
+                boolean video = VideoWallpaperController.isVideoUri(this, uri);
+                String mime = null;
+                try { mime = getContentResolver().getType(uri); }
+                catch (RuntimeException ignored) { /* file extension remains a fallback */ }
+                if (!video && mime != null && !mime.startsWith("image/")) {
+                    showToast(getString(R.string.toast_wallpaper_unsupported));
+                    return;
+                }
                 try { getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
                 catch (SecurityException e) { showToast(getString(R.string.toast_wallpaper_no_permission)); return; }
-                if (wallpaperCtl != null) {
-                    wallpaperCtl.resetUserLoadingGuard();
-                    wallpaperCtl.applyFromUri(uri);
-                }
+                applyWallpaperFromUri(uri);
             }
         }
     }
