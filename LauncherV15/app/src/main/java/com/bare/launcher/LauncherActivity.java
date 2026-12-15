@@ -127,7 +127,6 @@ public class LauncherActivity extends Activity {
     private static final int    REQ_PICK_WP    = 42;
     private static final int    REQ_BACKUP_EXPORT = 43;
     private static final int    REQ_BACKUP_IMPORT = 44;
-    private static final String BACKUP_FILENAME   = "barelauncher-settings.txt";
     // Subtle focus pop — animations toned down for performance / stability.
     // No vertical lift (saves a frame of layout work and removes a class of
     // visual jitter on slow TV ROMs). Scale is small enough to read as
@@ -638,32 +637,9 @@ public class LauncherActivity extends Activity {
     // focus-chain handlers and onDestroy can reach it.
     private View                        mapperBtnView     = null;
 
-    // ── Settings panel (v1.3.0) ──────────────────────────────────────────
-    //
-    // Top-level overlay that opens as a dropdown under the gear button
-    // and holds five rows: Manage hidden apps, Button shortcuts, Set
-    // wallpaper, Backup & restore, System Settings. Replaces the
-    // wallpaper toolbar pill (deleted) and the "Manage hidden apps" 7th
-    // row that used to live inside the keymap card. Same visual language
-    // as the keymap card (dark slate plate + 1 dp white rim, drop-down
-    // animation pivoted at the gear's top-right corner).
-    //
-    // Lifecycle: built lazily on first {@link #showSettingsPanel} so
-    // cold-start doesn't pay for ~12 view allocations and 5 click
-    // listeners for a feature most users only touch occasionally.
-    // Re-used across opens, torn down on activity destroy.
-    private FrameLayout                 settingsOverlay   = null;
-    private android.widget.LinearLayout settingsCard      = null;
-    private android.widget.LinearLayout settingsColumn    = null;
-    /** Selection cursor inside the panel — UP/DOWN cycle, OK activates. */
-    private int                         settingsSelectedRow = 0;
-    /** Row to land on the next time the panel is opened. Set by
-     *  {@link #activateSettingsRow} before drilling into the keymap card,
-     *  consumed inside {@link #showSettingsPanel}. v1.3.2 fix for the
-     *  "settings cursor jumps back to row 0" bug — when a user clicks
-     *  "Button shortcuts" then presses Back, the panel re-opens with
-     *  the cursor on "Button shortcuts" instead of "Manage hidden apps". */
-    private int                         pendingSettingsCursor = 0;
+    private SettingsPanelController settingsPanelController = null;
+    private SettingsBackupController settingsBackupController = null;
+
     /** Set when the user enters the keymap card via the settings panel
      *  (Manage hidden apps row → HIDE mode, Button shortcuts row →
      *  SLOTS mode). {@link #hideKeymapOverlay} consults this flag and
@@ -691,57 +667,6 @@ public class LauncherActivity extends Activity {
      *  the wallpaper). With one shared backdrop the dim level stays
      *  constant across the entire modal flow. */
     private View                        overlayBackdrop = null;
-
-    /** Settings panel pages: the main list and Backup/Restore. */
-    private static final int SPAGE_MAIN = 0, SPAGE_BACKUP = 1;
-    private int settingsPage = SPAGE_MAIN;
-
-    // Stable row identifiers; Set wallpaper remains directly on the main page.
-    private static final int SR_HIDE_APPS = 0;
-    private static final int SR_KEYMAP = 1;
-    private static final int SR_SET_WALLPAPER = 2;
-    private static final int SR_BACKUP_MENU = 3;
-    private static final int SR_SYSTEM = 4;
-    private static final int SR_BACKUP = 5;
-    private static final int SR_RESTORE = 6;
-
-    private static final int[] SROWS_MAIN = {
-            SR_HIDE_APPS, SR_KEYMAP, SR_SET_WALLPAPER, SR_BACKUP_MENU, SR_SYSTEM };
-    private static final int[] SROWS_BACKUP = { SR_BACKUP, SR_RESTORE };
-
-    /** Main-list row to re-select when returning from a sub-page. */
-    private int settingsReturnRowId = SR_BACKUP_MENU;
-
-    /** Row IDs of the page currently shown. */
-    private int[] settingsPageRows() {
-        return settingsPage == SPAGE_BACKUP ? SROWS_BACKUP : SROWS_MAIN;
-    }
-
-    /** Label resource for a row id. */
-    private static int settingsRowLabelRes(int rowId) {
-        switch (rowId) {
-            case SR_HIDE_APPS:     return R.string.settings_row_manage_hidden;
-            case SR_KEYMAP:        return R.string.settings_row_button_shortcuts;
-            case SR_SET_WALLPAPER: return R.string.settings_row_set_wallpaper;
-            case SR_BACKUP_MENU:   return R.string.settings_row_backup_menu;
-            case SR_SYSTEM:        return R.string.settings_row_system_settings;
-            case SR_BACKUP:        return R.string.settings_row_backup;
-            case SR_RESTORE:       return R.string.settings_row_restore;
-            default:               return R.string.settings_row_system_settings;
-        }
-    }
-
-    /** No remaining settings rows have a right-side state indicator. */
-    private static boolean settingsRowHasIndicator(int rowId) { return false; }
-
-    /** Reserved only for the optional indicator slot; no current row uses it. */
-    private static String settingsIndicatorWidestText(int rowId) { return ""; }
-
-    /** Index of {@code rowId} within the MAIN page (0 if absent). */
-    private static int mainRowIndex(int rowId) {
-        for (int i = 0; i < SROWS_MAIN.length; i++) if (SROWS_MAIN[i] == rowId) return i;
-        return 0;
-    }
 
     /** Hides the selection ring whenever focus moves OUT of any shelf cell.
      *  Single source of truth for "ring should not be visible right now".
@@ -1386,8 +1311,7 @@ public class LauncherActivity extends Activity {
                 //    re-opens the settings panel automatically when
                 //    keymapOpenedFromSettings is set, so back-stack
                 //    behaviour matches user expectations.
-                FrameLayout sp = settingsOverlay;
-                if (sp != null && sp.getVisibility() == View.VISIBLE) {
+                if (isSettingsPanelVisible()) {
                     hideSettingsPanel();
                     return;
                 }
@@ -1660,7 +1584,8 @@ public class LauncherActivity extends Activity {
         drawer = null;
         netBtn = null; ringView = null; root = null;
         mapperBtnView = null;
-        settingsOverlay = null; settingsCard = null; settingsColumn = null;
+        destroySettingsPanel();
+        settingsBackupController = null;
         menuOverlay = null; menuHide = null; menuUninstall = null; menuAppInfo = null; menuMove = null;
         keymapOverlay = null; keymapColumn = null; keymapCard = null;
         keymapPickerView = null; keymapPickerTitle = null;
@@ -1777,8 +1702,7 @@ public class LauncherActivity extends Activity {
 
     @Override @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        FrameLayout sp = settingsOverlay;
-        if (sp != null && sp.getVisibility() == View.VISIBLE) {
+        if (isSettingsPanelVisible()) {
             hideSettingsPanel(); return;
         }
         // v1.5.0: drawer open → exit its Move mode, else close the drawer.
@@ -6040,8 +5964,7 @@ public class LauncherActivity extends Activity {
             if (handleKeymapOverlayKey(event)) return true;
             return super.dispatchKeyEvent(event);
         }
-        FrameLayout sp = settingsOverlay;
-        if (sp != null && sp.getVisibility() == View.VISIBLE) {
+        if (isSettingsPanelVisible()) {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
                 if (handleSettingsKey(event.getKeyCode())) return true;
                 return super.dispatchKeyEvent(event);
@@ -6140,441 +6063,68 @@ public class LauncherActivity extends Activity {
      *  re-open is queued. Drives the backdrop's stay-or-fade decision. */
     private boolean anyOverlayLogicallyOpen() {
         if (keymapOpenedFromSettings) return true;
-        FrameLayout sp = settingsOverlay;
-        if (sp != null && sp.getVisibility() == View.VISIBLE) return true;
+        if (isSettingsPanelVisible()) return true;
         FrameLayout ko = keymapOverlay;
         if (ko != null && ko.getVisibility() == View.VISIBLE) return true;
         return false;
     }
 
-    /** Equalise every settings-panel row's width to the widest measured
-     *  row. Same pattern as {@code equalizeKeymapRowWidths} on the keymap
-     *  card. Eliminates the right-side dead space the v1.3.0 initial
-     *  design left when {@code FrameLayout.LayoutParams(dp(252), WRAP)}
-     *  forced every row to a fixed-width column regardless of content.
-     *  Indicators stay aligned at the right edge across all rows because
-     *  every row ends at the same x. Called once after the panel is
-     *  built (post-layout via {@link View#post}); the row widths don't
-     *  drift after that since the rows are i18n-static
-     *  {@code String} resources. */
-    private void equalizeSettingsRowWidths(android.widget.LinearLayout col) {
-        int max = 0;
-        for (int i = 0; i < col.getChildCount(); i++) {
-            View child = col.getChildAt(i);
-            if (!(child instanceof android.widget.LinearLayout)) continue;
-            child.measure(
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-            int w = child.getMeasuredWidth();
-            if (w > max) max = w;
-        }
-        if (max <= 0) return;
-        for (int i = 0; i < col.getChildCount(); i++) {
-            View child = col.getChildAt(i);
-            if (!(child instanceof android.widget.LinearLayout)) continue;
-            android.view.ViewGroup.LayoutParams lp = child.getLayoutParams();
-            if (lp == null) continue;
-            lp.width = max;
-            child.setLayoutParams(lp);
-        }
-    }
-
-    // ── Settings panel build / show / hide / refresh / activate ─────────
-
-    /** Lazy-build the settings panel on first {@link #showSettingsPanel}.
-     *  Re-used across opens. Same plate / row / animation primitives as
-     *  the keymap overlay — only the row count and content differ. */
-    private void buildSettingsPanel() {
-        FrameLayout r = root; if (r == null) return;
-        FrameLayout ov = new FrameLayout(this) {
-            @Override public boolean onTouchEvent(MotionEvent ev) {
-                // Tap-outside-the-card dismisses, matching the keymap
-                // card and context-menu UX.
-                if (ev.getAction() == MotionEvent.ACTION_DOWN) {
-                    android.widget.LinearLayout c = settingsCard;
-                    if (c != null) {
-                        float x = ev.getX(), y = ev.getY();
-                        float l = c.getX(), t = c.getY();
-                        float rt = l + c.getWidth(), b = t + c.getHeight();
-                        if (x < l || x > rt || y < t || y > b) {
-                            hideSettingsPanel();
-                            return true;
-                        }
-                    }
+    // Settings menu UI is isolated in SettingsPanelController. The activity
+    // remains the owner of cross-feature navigation and platform operations.
+    private SettingsPanelController settingsPanel() {
+        if (settingsPanelController == null) {
+            settingsPanelController = new SettingsPanelController(
+                    new SettingsPanelController.Host() {
+                @Override public android.content.Context context() { return LauncherActivity.this; }
+                @Override public FrameLayout root() { return root; }
+                @Override public boolean isLauncherDestroyed() { return destroyed; }
+                @Override public RingView ringView() { return ringView; }
+                @Override public View gearButton() { return mapperBtnView; }
+                @Override public View networkButton() { return netBtn; }
+                @Override public int dp(int value) { return LauncherActivity.this.dp(value); }
+                @Override public void anchorCardUnderGear(View card, int top, int right) {
+                    LauncherActivity.this.anchorCardUnderGear(card, top, right);
                 }
-                return super.onTouchEvent(ev);
-            }
-        };
-        ov.setLayoutParams(new FrameLayout.LayoutParams(MATCH, MATCH));
-        ov.setVisibility(View.GONE);
-        // The dim is provided by the shared overlayBackdrop view; this
-        // overlay is a transparent click-catcher only. See
-        // ensureOverlayBackdropVisible / dismissOverlayBackdropIfIdle.
-        ov.setClickable(true);
-        ov.setFocusable(true);
-
-        // Card — matches the keymap card's plate, rim, and corner radius.
-        android.widget.LinearLayout card = new android.widget.LinearLayout(this);
-        card.setOrientation(android.widget.LinearLayout.VERTICAL);
-        android.graphics.drawable.GradientDrawable cardBg =
-                new android.graphics.drawable.GradientDrawable();
-        cardBg.setColor(0xF21A1A1F);                          // deep slate
-        cardBg.setStroke(Math.max(1, dp(1) / 2), 0x1AFFFFFF); // 1 dp hairline rim
-        cardBg.setCornerRadius(dp(18));
-        card.setBackground(cardBg);
-        card.setPadding(dp(8), dp(7), dp(8), dp(7));
-        card.setClipChildren(false);
-        card.setClipToPadding(false);
-
-        // Vertical column of 5 rows.
-        android.widget.LinearLayout col = new android.widget.LinearLayout(this);
-        col.setOrientation(android.widget.LinearLayout.VERTICAL);
-        col.setClipChildren(false);
-        col.setClipToPadding(false);
-
-        card.addView(col, new android.widget.LinearLayout.LayoutParams(WRAP, WRAP));
-        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(WRAP, WRAP);
-        cardLp.gravity = Gravity.TOP | Gravity.END;
-        card.setLayoutParams(cardLp);
-        ov.addView(card);
-        r.addView(ov);
-        settingsOverlay = ov;
-        settingsCard    = card;
-        settingsColumn  = col;
-        settingsPage    = SPAGE_MAIN;
-        rebuildSettingsColumn();
-    }
-
-    /** (Re)build the row column for the current {@link #settingsPage}. Each row
-     *  is a label plus an optional right-side state indicator; click listeners
-     *  map the row's position to its page row-id. Width equalisation runs
-     *  post-layout so indicators line up and the card hugs the longest label.
-     *  Called on first build and whenever the page changes (main ↔ sub-view). */
-    private void rebuildSettingsColumn() {
-        final android.widget.LinearLayout col = settingsColumn;
-        if (col == null) return;
-        col.removeAllViews();
-        for (int rowId : settingsPageRows()) {
-            android.widget.LinearLayout row = new android.widget.LinearLayout(this);
-            row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(10), dp(7), dp(10), dp(7));
-            android.graphics.drawable.GradientDrawable rowBg =
-                    new android.graphics.drawable.GradientDrawable();
-            rowBg.setCornerRadius(dp(9));
-            rowBg.setColor(Color.TRANSPARENT);
-            row.setBackground(rowBg);
-
-            TextView label = new TextView(this);
-            label.setText(settingsRowLabelRes(rowId));
-            label.setTextColor(0xCCFFFFFF);
-            label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-            label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            label.setSingleLine(true);
-            label.setEllipsize(TextUtils.TruncateAt.END);
-            android.widget.LinearLayout.LayoutParams labelLp =
-                    new android.widget.LinearLayout.LayoutParams(WRAP, WRAP);
-            labelLp.setMarginEnd(settingsRowHasIndicator(rowId) ? dp(14) : 0);
-            row.addView(label, labelLp);
-
-            if (settingsRowHasIndicator(rowId)) {
-                TextView indicator = new TextView(this);
-                indicator.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-                indicator.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-                indicator.setSingleLine(true);
-                // Seed with the widest state string so equalisation reserves
-                // room — the live text (refreshSettingsRows) is never wider.
-                indicator.setText(settingsIndicatorWidestText(rowId));
-                // Gravity.END so the indicator text right-aligns within its
-                // fixed-width slot — keeps the right edge of the row stable
-                // as the text changes (e.g. "< 20s >" ↔ "< 1.5 min >").
-                indicator.setGravity(Gravity.END);
-                // Lock the minimum width to the widest possible value at
-                // build time. measureText is cheap (one measure pass on a
-                // ~12-char string). This prevents any layout reflow when
-                // the live text changes — the column stays the same size
-                // regardless of which value is showing.
-                indicator.measure(
-                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-                indicator.setMinWidth(indicator.getMeasuredWidth());
-                row.addView(indicator,
-                        new android.widget.LinearLayout.LayoutParams(WRAP, WRAP));
-            }
-
-            android.widget.LinearLayout.LayoutParams rowLp =
-                    new android.widget.LinearLayout.LayoutParams(WRAP, WRAP);
-            rowLp.bottomMargin = dp(2);
-            col.addView(row, rowLp);
-        }
-        // Click support: tap moves the cursor to the row, then activates it.
-        for (int i = 0; i < col.getChildCount(); i++) {
-            final int idx = i;
-            View row = col.getChildAt(i);
-            row.setClickable(true);
-            row.setOnClickListener(v -> {
-                v.playSoundEffect(SoundEffectConstants.CLICK);
-                settingsSelectedRow = idx;
-                refreshSettingsRows();
-                activateSettingsAt(idx);
+                @Override public android.view.animation.Interpolator menuIn() { return MENU_IN; }
+                @Override public android.view.animation.Interpolator menuOut() { return MENU_OUT; }
+                @Override public void ensureOverlayBackdropVisible() { LauncherActivity.this.ensureOverlayBackdropVisible(); }
+                @Override public void dismissOverlayBackdropIfIdle() { LauncherActivity.this.dismissOverlayBackdropIfIdle(); }
+                @Override public boolean isLetThroughKey(int keyCode) { return LauncherActivity.isLetThroughKey(keyCode); }
+                @Override public void openRemoteOptions(boolean manageHiddenApps) {
+                    LauncherActivity.this.openRemoteOptionsFromSettings(manageHiddenApps);
+                }
+                @Override public void openWallpaperPicker() { LauncherActivity.this.openStoragePicker(); }
+                @Override public void openSystemSettings() { LauncherActivity.this.openSystemSettings(); }
+                @Override public void exportSettings() { LauncherActivity.this.exportSettings(); }
+                @Override public void importSettings() { LauncherActivity.this.importSettings(); }
             });
         }
-        // Equalise widths post-layout so each row's measure pass has run.
-        col.post(() -> {
-            if (col != settingsColumn) return;
-            equalizeSettingsRowWidths(col);
-        });
+        return settingsPanelController;
     }
 
-    /** Animate the panel in as a dropdown under the gear toolbar pill.
-     *  Same anchor logic as {@link #showKeymapOverlay} so both surfaces
-     *  appear to fall out of the same icon — but the keymap card's anchor
-     *  resolves against the gear too, so opening keymap from inside the
-     *  settings panel keeps the visual continuity. */
-    private void showSettingsPanel() {
-        if (destroyed) return;
-        if (settingsOverlay == null) buildSettingsPanel();
-        FrameLayout ov = settingsOverlay;
-        final android.widget.LinearLayout card = settingsCard;
-        if (ov == null || card == null) return;
-
-        // Hide focus ring — it belongs to the shelf which is now logically
-        // behind the panel.
-        RingView rv = ringView; if (rv != null) rv.setVisibility(View.INVISIBLE);
-
-        // Bring up the shared dim backdrop. Idempotent — when this is
-        // called as part of a settings → keymap → settings round-trip
-        // the backdrop is already at full alpha and this call is a
-        // no-op, so the dim level stays constant.
-        ensureOverlayBackdropVisible();
-
-        // Always open on the MAIN page (the panel may have been closed while
-        // on a sub-view). Rebuild, then land the cursor on the row a
-        // drill-through restores to (set by the activation handler before it
-        // called hideSettingsPanel); reset the pending cursor so the NEXT
-        // fresh open from the gear starts at the top row.
-        settingsPage = SPAGE_MAIN;
-        rebuildSettingsColumn();
-        settingsSelectedRow = mainRowIndex(pendingSettingsCursor);
-        pendingSettingsCursor = SR_HIDE_APPS;
-        refreshSettingsRows();
-
-        // Anchor the card just below the gear toolbar pill — shared
-        // helper since the keymap card uses the identical math.
-        anchorCardUnderGear(card, dp(78), dp(20));
-
-        ov.setVisibility(View.VISIBLE);
-        ov.bringToFront();
-        ov.requestFocus();
-
-        // Drop-down animation: same shape and timing as the keymap card so
-        // both surfaces feel like the same primitive opening from the same
-        // pill.
-        card.animate().cancel();
-        card.setAlpha(0f);
-        card.setScaleX(0.94f); card.setScaleY(0.86f);
-        card.setTranslationY(-dp(6));
-        card.post(() -> {
-            if (card != settingsCard) return;
-            card.setPivotX(card.getWidth());
-            card.setPivotY(0f);
-            card.animate()
-                    .alpha(1f)
-                    .scaleX(1f).scaleY(1f)
-                    .translationY(0f)
-                    .setDuration(160)
-                    .setInterpolator(MENU_IN)
-                    .withLayer()
-                    .start();
-        });
+    private boolean isSettingsPanelVisible() {
+        return settingsPanelController != null && settingsPanelController.isVisible();
     }
 
-    /** Animate the panel out and restore focus to the gear pill. */
+    private void destroySettingsPanel() {
+        if (settingsPanelController != null) settingsPanelController.destroy();
+        settingsPanelController = null;
+    }
+
+    private void showSettingsPanel() { settingsPanel().show(); }
     private void hideSettingsPanel() {
-        final FrameLayout ov = settingsOverlay;
-        final android.widget.LinearLayout card = settingsCard;
-        if (ov == null) return;
-        if (card != null) {
-            card.animate().cancel();
-            card.animate()
-                    .alpha(0f)
-                    .scaleX(0.96f).scaleY(0.9f)
-                    .translationY(-dp(4))
-                    .setDuration(110)
-                    .setInterpolator(MENU_OUT)
-                    .withLayer()
-                    .withEndAction(() -> {
-                        if (ov != settingsOverlay) return;
-                        ov.setVisibility(View.GONE);
-                        // Drop the dim only if no other overlay is
-                        // logically open (covers the immediate-close
-                        // case AND the settings → keymap transition
-                        // where the keymap card has already taken
-                        // over the modal flow).
-                        dismissOverlayBackdropIfIdle();
-                    })
-                    .start();
-        } else {
-            ov.setVisibility(View.GONE);
-            dismissOverlayBackdropIfIdle();
-        }
-        // Restore focus to the gear pill so the user lands back where
-        // they triggered the panel. Falls through to the WiFi pill if
-        // the gear has been GC'd (paranoia — it is held as a field).
-        View mb = mapperBtnView;
-        if (mb != null) mb.requestFocus();
-        else {
-            View nb = netBtn;
-            if (nb != null) nb.requestFocus();
-        }
+        if (settingsPanelController != null) settingsPanelController.hide();
+    }
+    private boolean handleSettingsKey(int keyCode) {
+        return settingsPanelController != null && settingsPanelController.handleKey(keyCode);
     }
 
-    /** Repaint each row to reflect {@link #settingsSelectedRow} and the
-     *  current selection state. Cheap — a small set of rows. The "selected"
-     *  row gets a
-     *  bright frosted-white pill and dark text + dark indicator; idle
-     *  rows get transparent backgrounds and light-grey text. */
-    private void refreshSettingsRows() {
-        android.widget.LinearLayout col = settingsColumn;
-        if (col == null) return;
-        final int hlWhite = 0xFFEFEFEF;
-        final int idleBg  = Color.TRANSPARENT;
-        final int idleTx  = 0xCCFFFFFF;
-        final int selTx   = 0xFF111114;
-        for (int i = 0; i < col.getChildCount(); i++) {
-            View child = col.getChildAt(i);
-            if (!(child instanceof android.widget.LinearLayout)) continue;
-            android.widget.LinearLayout row = (android.widget.LinearLayout) child;
-            boolean sel = (i == settingsSelectedRow);
-            // Background — mutate the existing GradientDrawable so the
-            // 9 dp corner radius is preserved across paints. Wrapping in
-            // setBackgroundColor would clobber the drawable.
-            android.graphics.drawable.Drawable bg = row.getBackground();
-            if (bg instanceof android.graphics.drawable.GradientDrawable) {
-                ((android.graphics.drawable.GradientDrawable) bg)
-                        .setColor(sel ? hlWhite : idleBg);
-            }
-            View labelView = row.getChildAt(0);
-            if (labelView instanceof TextView) {
-                ((TextView) labelView).setTextColor(sel ? selTx : idleTx);
-            }
-        }
-        // Re-equalise row widths after any indicator text change so the card
-        // never clips the indicator (e.g. stepping duration from "< 45s >"
-        // to "< 1 min >" — different text widths). Cheap: just measures and
-        // sets LayoutParams on the already-built views, no inflation.
-        col.post(() -> {
-            if (col != settingsColumn) return;
-            equalizeSettingsRowWidths(col);
-        });
-    }
-
-    /** D-pad / OK / Back navigation inside the settings panel. Returns
-     *  {@code true} when handled, the activity-level dispatcher relays
-     *  every other key to {@code super.dispatchKeyEvent} so volume /
-     *  power / media keys reach the platform unchanged. */
-    private boolean handleSettingsKey(int kc) {
-        int n = settingsPageRows().length;
-        switch (kc) {
-            case KeyEvent.KEYCODE_DPAD_UP:
-                if (n > 0) settingsSelectedRow = (settingsSelectedRow - 1 + n) % n;
-                refreshSettingsRows(); return true;
-            case KeyEvent.KEYCODE_DPAD_DOWN:
-                if (n > 0) settingsSelectedRow = (settingsSelectedRow + 1) % n;
-                refreshSettingsRows(); return true;
-            case KeyEvent.KEYCODE_DPAD_LEFT:
-            case KeyEvent.KEYCODE_DPAD_RIGHT:
-                return true;   // no adjustable settings remain
-            case KeyEvent.KEYCODE_DPAD_CENTER:
-            case KeyEvent.KEYCODE_ENTER:
-            case KeyEvent.KEYCODE_BUTTON_A:
-                activateSettingsAt(settingsSelectedRow);
-                return true;
-            case KeyEvent.KEYCODE_BACK:
-            case KeyEvent.KEYCODE_ESCAPE:
-                // BACK on a sub-page returns to the main list; on the main
-                // list it closes the panel.
-                if (settingsPage != SPAGE_MAIN) returnToSettingsMain();
-                else                            hideSettingsPanel();
-                return true;
-        }
-        // Allow volume / power / media to pass through; swallow other
-        // keys so they don't bleed to the shelf underneath.
-        if (isLetThroughKey(kc)) return false;
-        return true;
-    }
-
-    /** Row id under the cursor on the current page, or -1. */
-    private int currentSettingsRowId() {
-        int[] rows = settingsPageRows();
-        int i = settingsSelectedRow;
-        return (i >= 0 && i < rows.length) ? rows[i] : -1;
-    }
-
-    /** Open a sub-page, remembering the main-list row to return to. */
-    private void enterSettingsPage(int page, int returnRowId) {
-        settingsReturnRowId = returnRowId;
-        settingsPage = page;
-        settingsSelectedRow = 0;
-        rebuildSettingsColumn();
-        refreshSettingsRows();
-    }
-
-    /** Return from a sub-page to the main list, landing on the menu row. */
-    private void returnToSettingsMain() {
-        settingsPage = SPAGE_MAIN;
-        rebuildSettingsColumn();
-        settingsSelectedRow = mainRowIndex(settingsReturnRowId);
-        refreshSettingsRows();
-    }
-
-    /** Activate the row at {@code index} on the current page. */
-    private void activateSettingsAt(int index) {
-        int[] rows = settingsPageRows();
-        if (index < 0 || index >= rows.length) return;
-        activateSettingsRowId(rows[index]);
-    }
-
-    /** Execute the action bound to a settings row id. */
-    private void activateSettingsRowId(int rowId) {
-        switch (rowId) {
-            case SR_HIDE_APPS:
-                // Hand off to the keymap card's HIDE mode (returns here on Back).
-                pendingSettingsCursor       = SR_HIDE_APPS;
-                keymapOpenedFromSettings    = true;
-                hideManagerSkipSlotsOnExit  = true;
-                hideSettingsPanel();
-                showKeymapOverlay();
-                enterHideManager();
-                break;
-            case SR_KEYMAP:
-                pendingSettingsCursor    = SR_KEYMAP;
-                keymapOpenedFromSettings = true;
-                hideSettingsPanel();
-                showKeymapOverlay();
-                break;
-            case SR_BACKUP_MENU:
-                enterSettingsPage(SPAGE_BACKUP, SR_BACKUP_MENU);
-                break;
-            case SR_SYSTEM:
-                hideSettingsPanel();
-                openSystemSettings();
-                break;
-            case SR_SET_WALLPAPER:
-                hideSettingsPanel();
-                openStoragePicker();
-                break;
-            case SR_BACKUP:
-                hideSettingsPanel();
-                exportSettings();
-                break;
-            case SR_RESTORE:
-                hideSettingsPanel();
-                importSettings();
-                break;
-            default:
-                break;
-        }
+    /** Enter the shared remote-controls overlay from the settings menu. */
+    private void openRemoteOptionsFromSettings(boolean manageHiddenApps) {
+        keymapOpenedFromSettings = true;
+        if (manageHiddenApps) hideManagerSkipSlotsOnExit = true;
+        showKeymapOverlay();
+        if (manageHiddenApps) enterHideManager();
     }
 
     // ── Keymap configuration overlay ─────────────────────────────────────
@@ -8449,73 +7999,40 @@ public class LauncherActivity extends Activity {
         catch (Exception e) { showToast(getString(R.string.toast_no_file_picker)); }
     }
 
-    // ── Settings backup / restore (SAF, dependency-free) ─────────────────
+    // ── Settings backup / restore ────────────────────────────────────────
 
-    /** Launch the system "create document" UI to save the settings backup. */
-    @SuppressWarnings("deprecation")
-    private void exportSettings() {
-        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("text/plain");
-        i.putExtra(Intent.EXTRA_TITLE, BACKUP_FILENAME);
-        try { startActivityForResult(i, REQ_BACKUP_EXPORT); }
-        catch (Exception e) { showToast(getString(R.string.toast_no_file_picker)); }
+    private SettingsBackupController settingsBackupController() {
+        if (settingsBackupController == null) {
+            settingsBackupController = new SettingsBackupController(
+                    new SettingsBackupController.Host() {
+                @Override public android.content.Context context() { return LauncherActivity.this; }
+                @Override @SuppressWarnings("deprecation")
+                public void startActivityForResult(Intent intent, int requestCode) {
+                    LauncherActivity.this.startActivityForResult(intent, requestCode);
+                }
+                @Override public int exportRequestCode() { return REQ_BACKUP_EXPORT; }
+                @Override public int importRequestCode() { return REQ_BACKUP_IMPORT; }
+                @Override public String buildBackupText() { return buildSettingsBackupText(); }
+                @Override public void applyBackup(SettingsBackup.Parsed parsed) {
+                    LauncherActivity.this.applyBackup(parsed);
+                }
+                @Override public void showToast(String message) { LauncherActivity.this.showToast(message); }
+            });
+        }
+        return settingsBackupController;
     }
 
-    /** Launch the system "open document" UI to pick a backup file to restore.
-     *  Accepts any type (some pickers over-filter text/plain); the content is
-     *  validated by its magic header, not its MIME. */
-    @SuppressWarnings("deprecation")
-    private void importSettings() {
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("*/*");
-        try { startActivityForResult(i, REQ_BACKUP_IMPORT); }
-        catch (Exception e) { showToast(getString(R.string.toast_no_file_picker)); }
-    }
-
-    /** Write the current settings to the chosen document URI. */
-    private void writeBackup(Uri uri) {
+    private String buildSettingsBackupText() {
         int hc = (homeCount >= 0) ? homeCount : prefs.getInt(KEY_HOME_COUNT, -1);
-        String text = SettingsBackup.serialize(
+        return SettingsBackup.serialize(
                 prefs.getString(KEY_APP_ORDER, ""),
                 hc,
                 prefs.getString(KEY_KEYMAP, ""),
                 prefs.getString(KEY_HIDDEN, ""));
-        try (java.io.OutputStream os = getContentResolver().openOutputStream(uri, "w")) {
-            if (os == null) { showToast(getString(R.string.toast_backup_failed)); return; }
-            os.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            os.flush();
-            showToast(getString(R.string.toast_backup_saved));
-        } catch (Exception e) {
-            showToast(getString(R.string.toast_backup_failed));
-        }
     }
 
-    /** Read + validate a backup document, then apply it atomically. Reads at
-     *  most ~1 MB (a real backup is a few KB) so a wrong, huge file can't
-     *  stall the UI thread. */
-    private void readBackup(Uri uri) {
-        String raw;
-        try (java.io.InputStream is = getContentResolver().openInputStream(uri)) {
-            if (is == null) { showToast(getString(R.string.toast_restore_failed)); return; }
-            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(8192);
-            byte[] buf = new byte[8192];
-            int n, total = 0;
-            while ((n = is.read(buf)) >= 0) {
-                total += n;
-                if (total > 1_000_000) { showToast(getString(R.string.toast_restore_invalid)); return; }
-                bos.write(buf, 0, n);
-            }
-            raw = new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            showToast(getString(R.string.toast_restore_failed));
-            return;
-        }
-        SettingsBackup.Parsed p = SettingsBackup.parse(raw);
-        if (p == null) { showToast(getString(R.string.toast_restore_invalid)); return; }
-        applyBackup(p);
-    }
+    private void exportSettings() { settingsBackupController().exportSettings(); }
+    private void importSettings() { settingsBackupController().importSettings(); }
 
     /** Apply a validated backup: write the prefs in one commit, then reload
      *  the in-memory state and re-render the shelf / drawer / clock. Atomic in
@@ -8555,16 +8072,8 @@ public class LauncherActivity extends Activity {
     @Override @SuppressWarnings("deprecation")
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req == REQ_BACKUP_EXPORT && res == RESULT_OK && data != null) {
-            Uri uri = data.getData();
-            if (uri != null) writeBackup(uri);
-            return;
-        }
-        if (req == REQ_BACKUP_IMPORT && res == RESULT_OK && data != null) {
-            Uri uri = data.getData();
-            if (uri != null) readBackup(uri);
-            return;
-        }
+        if (settingsBackupController != null
+                && settingsBackupController.onActivityResult(req, res, data)) return;
         if (req == REQ_PICK_WP && res == RESULT_OK && data != null) {
             Uri uri = data.getData();
             if (uri != null) {
