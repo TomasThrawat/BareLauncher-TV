@@ -491,54 +491,13 @@ public class LauncherActivity extends Activity {
     private final int[]    menuRootLoc      = new int[2];
     private final int[]    menuOverlayLoc   = new int[2];
 
-    // ── Remote-key → app shortcut state ──────────────────────────────────
-    // Curated list of TV-remote keycodes that are safe to remap. Order = row
-    // order in the config overlay. The four colour keys cover every TV remote
-    // we ship for; KEYCODE_MENU is included even though some remotes also
-    // surface it as a launcher-affordance — we trade that affordance for
-    // user-controlled remapping (the launcher itself does not consume MENU).
-    // KEYCODE_CAPTIONS is the standard subtitle / CC button on Android TV.
-    // GUIDE and SEARCH were removed at user request — neither is widely
-    // useful on the TV side and removing them keeps the overlay compact.
-    private static final int[]    SHORTCUT_KEYCODES = {
-            KeyEvent.KEYCODE_PROG_RED,
-            KeyEvent.KEYCODE_PROG_GREEN,
-            KeyEvent.KEYCODE_PROG_YELLOW,
-            KeyEvent.KEYCODE_PROG_BLUE,
-            KeyEvent.KEYCODE_MENU,
-            KeyEvent.KEYCODE_CAPTIONS,
-    };
-    // Populated in onCreate() from string resources (see initShortcutLabels).
-    // Kept as an instance String[] so existing index-based accesses
-    // (SHORTCUT_LABELS.length, SHORTCUT_LABELS[i]) keep working without
-    // touching every callsite. Length and index order MUST stay locked to
-    // SHORTCUT_KEYCODES — they're parallel arrays.
-    private final String[] SHORTCUT_LABELS = new String[SHORTCUT_KEYCODES.length];
-    // Color tag drawn next to each row label. ARGB. 0 = no colour (the
-    // SHORTCUT_GLYPHS slot picks up — Menu and Subtitle render small
-    // monochrome glyphs in place of the colour disc).
-    private static final int[]    SHORTCUT_TAGS     = {
-            0xFFE5484D, 0xFF30A46C, 0xFFF5C518, 0xFF3E63DD, 0, 0,
-    };
+    // Remote shortcut metadata and shared state are isolated from the view code.
+    private final RemoteShortcutCatalog shortcutCatalog = new RemoteShortcutCatalog();
+    private final RemoteOptionsStore remoteOptions = new RemoteOptionsStore();
+    private final String[] SHORTCUT_LABELS = shortcutCatalog.labels();
+    // Direct references keep existing shelf/key-dispatch lookups allocation-free.
+    private final SparseArray<String> keyMap = remoteOptions.keyMap();
 
-    /** Shortcut row indicator kind. Parallel to {@link #SHORTCUT_KEYCODES}
-     *  / {@link #SHORTCUT_LABELS} / {@link #SHORTCUT_TAGS}. The four
-     *  colour rows show {@link #GLYPH_DOT} (a solid colour disc using
-     *  the matching {@code SHORTCUT_TAGS} colour); Menu and Subtitle
-     *  render small monochrome glyphs ({@link #GLYPH_HAMBURGER} =
-     *  three short horizontal lines, {@link #GLYPH_CC} = the standard
-     *  closed-captions "CC" badge) so every row has a visual indicator
-     *  at the same x-position — symmetric across the slot list, no row
-     *  reads as "label only" against the colour rows. v1.3.2 addition. */
-    private static final int      GLYPH_DOT       = 0;
-    private static final int      GLYPH_HAMBURGER = 1;
-    private static final int      GLYPH_CC        = 2;
-    private static final int[]    SHORTCUT_GLYPHS = {
-            GLYPH_DOT, GLYPH_DOT, GLYPH_DOT, GLYPH_DOT, GLYPH_HAMBURGER, GLYPH_CC,
-    };
-    // Keyed by raw keycode → package name. SparseArray fits the small,
-    // dense-int-key access pattern with zero autoboxing on every key press.
-    private final SparseArray<String> keyMap            = new SparseArray<>();
     private FrameLayout               keymapOverlay     = null;
     // The animated card lives inside keymapOverlay; we hold a separate
     // reference because the dropdown animation (scale + fade + Y-translate)
@@ -589,7 +548,7 @@ public class LauncherActivity extends Activity {
     // every loadApps() to filter the shelf list; written on every toggle
     // inside the hide-manager mode. Iteration order doesn't matter — we
     // never list this set directly; we only do contains() checks.
-    private final ArraySet<String>      hiddenApps        = new ArraySet<>();
+    private final ArraySet<String>      hiddenApps        = remoteOptions.hiddenApps();
     // Manage-hidden-apps used to live as a 7th, visually-offset row at
     // the bottom of the slot column. v1.3.0 moves it into the unified
     // settings panel (alongside Set wallpaper / Backup & restore / System
@@ -5711,7 +5670,7 @@ public class LauncherActivity extends Activity {
 
     /** Parse the persisted keymap once at startup. The pure-Java parsing
      *  logic — including the "drop bindings whose keycode is no longer in
-     *  {@link #SHORTCUT_KEYCODES}" rule — lives in {@link KeymapStore},
+     *  {@link #RemoteShortcutCatalog.KEYCODES}" rule — lives in {@link KeymapStore},
      *  which is JVM-testable. The activity owns the {@link SparseArray}
      *  destination and the {@code SharedPreferences} read; the parser
      *  pushes accepted entries through the {@code keyMap::put} method
@@ -5720,10 +5679,7 @@ public class LauncherActivity extends Activity {
      *  If anything was filtered, we rewrite prefs immediately so the
      *  on-disk format converges to the new shape. */
     private void loadKeyMap() {
-        keyMap.clear();
-        String raw = prefs.getString(KEY_KEYMAP, null);
-        boolean dropped = KeymapStore.parseKeyMap(raw, SHORTCUT_KEYCODES, keyMap::put);
-        if (dropped) saveKeyMap();
+        remoteOptions.loadKeyMap(prefs, KEY_KEYMAP, RemoteShortcutCatalog.KEYCODES);
     }
 
     /** Write the keymap back to SharedPreferences. Called on every
@@ -5735,38 +5691,20 @@ public class LauncherActivity extends Activity {
      *  path is rare (only when the user changes a binding) — never on a
      *  hot path — so the cost is irrelevant against the testability gain. */
     private void saveKeyMap() {
-        int n = keyMap.size();
-        int[]    keycodes = new int[n];
-        String[] packages = new String[n];
-        for (int i = 0; i < n; i++) {
-            keycodes[i] = keyMap.keyAt(i);
-            packages[i] = keyMap.valueAt(i);
-        }
-        prefs
-                .edit().putString(KEY_KEYMAP,
-                        KeymapStore.serializeKeyMap(keycodes, packages)).apply();
+        remoteOptions.saveKeyMap(prefs, KEY_KEYMAP);
     }
 
     /** Parse the persisted hidden-apps set once at startup. Hidden-but-
      *  uninstalled packages get garbage-collected the next time
      *  {@link #loadApps()} runs (see {@link #pruneHiddenApps}). */
     private void loadHiddenApps() {
-        hiddenApps.clear();
-        String raw = prefs.getString(KEY_HIDDEN, null);
-        KeymapStore.parseHiddenApps(raw, hiddenApps::add);
+        remoteOptions.loadHiddenApps(prefs, KEY_HIDDEN);
     }
 
     /** Persist the in-memory hiddenApps set. Called synchronously from
      *  every toggle in the hide-manager so the user never has to confirm. */
     private void saveHiddenApps() {
-        // ArraySet<String> implements Iterable<String> via the inherited
-        // Collection / Set typed signature, so it can be passed straight
-        // to KeymapStore.serializeHiddenApps without an intermediate
-        // ArrayList copy. Saves one ArrayList allocation per toggle —
-        // not a hot path, but the wrapper was strictly redundant.
-        prefs
-                .edit().putString(KEY_HIDDEN,
-                        KeymapStore.serializeHiddenApps(hiddenApps)).apply();
+        remoteOptions.saveHiddenApps(prefs, KEY_HIDDEN);
     }
 
     /** Drop hidden-set entries whose package is no longer installed.
@@ -5789,7 +5727,7 @@ public class LauncherActivity extends Activity {
      *  stay valid; calls {@link #saveKeyMap()} at most once per
      *  reconcile no matter how many entries dropped.
      *
-     *  <p>Cheap on warm runs: {@link #SHORTCUT_KEYCODES} caps the
+     *  <p>Cheap on warm runs: {@link #RemoteShortcutCatalog.KEYCODES} caps the
      *  binding count at 6, so the inner ArraySet contains() check
      *  runs at most 6 times. Accepts the freshly-built package set
      *  from the reconcile body so the v1.4.x first cut's separate-
@@ -5798,30 +5736,11 @@ public class LauncherActivity extends Activity {
      *  collapsed to a single shared instance.
      */
     private void pruneKeyMap(ArraySet<String> installedPkgs) {
-        if (keyMap.size() == 0) return;
-        if (installedPkgs == null) return;
-        boolean changed = false;
-        for (int i = keyMap.size() - 1; i >= 0; i--) {
-            String pkg = keyMap.valueAt(i);
-            if (pkg == null || !installedPkgs.contains(pkg)) {
-                keyMap.removeAt(i);
-                changed = true;
-            }
-        }
-        if (changed) saveKeyMap();
+        remoteOptions.pruneKeyMap(prefs, KEY_KEYMAP, installedPkgs);
     }
 
     private void pruneHiddenApps(ArraySet<String> installedPkgs) {
-        if (hiddenApps.isEmpty()) return;
-        if (installedPkgs == null) return;
-        boolean changed = false;
-        for (int i = hiddenApps.size() - 1; i >= 0; i--) {
-            if (!installedPkgs.contains(hiddenApps.valueAt(i))) {
-                hiddenApps.removeAt(i);
-                changed = true;
-            }
-        }
-        if (changed) saveHiddenApps();
+        remoteOptions.pruneHiddenApps(prefs, KEY_HIDDEN, installedPkgs);
     }
 
     /** Push the (filtered) shelf list to the RecyclingShelfView.
@@ -6240,7 +6159,7 @@ public class LauncherActivity extends Activity {
             //     legible at TV viewing distance; the dot variant scales
             //     its drawn radius to match the pre-v1.3.2 dp(7) visual
             //     diameter so colour-row symmetry is preserved.
-            ShortcutTagView tag = new ShortcutTagView(SHORTCUT_GLYPHS[i], SHORTCUT_TAGS[i]);
+            ShortcutTagView tag = new ShortcutTagView(RemoteShortcutCatalog.GLYPHS[i], RemoteShortcutCatalog.TAG_COLORS[i]);
             android.widget.LinearLayout.LayoutParams tagLp =
                     new android.widget.LinearLayout.LayoutParams(dp(11), dp(11));
             tagLp.setMarginEnd(dp(8));
@@ -6641,7 +6560,7 @@ public class LauncherActivity extends Activity {
             if (!(child instanceof android.widget.LinearLayout)) continue;
             android.widget.LinearLayout row = (android.widget.LinearLayout) child;
             boolean sel = (i == keymapSelectedRow);
-            int kc = SHORTCUT_KEYCODES[i];
+            int kc = RemoteShortcutCatalog.KEYCODES[i];
             String pkg = keyMap.get(kc);
 
             // Children inside row: tag(0), name(1), icon(2), val(3)
@@ -6810,7 +6729,7 @@ public class LauncherActivity extends Activity {
         // Pre-select the chip matching the current binding so left/right
         // navigates from where the user is, not always from the start.
         // Resolve against the picker's own sorted snapshot — never appList.
-        int kc = SHORTCUT_KEYCODES[rowIdx];
+        int kc = RemoteShortcutCatalog.KEYCODES[rowIdx];
         String pkg = keyMap.get(kc);
         int idx = 0; // 0 = "None" sentinel
         if (pkg != null) {
@@ -6841,7 +6760,7 @@ public class LauncherActivity extends Activity {
      *  save to SharedPreferences, refresh the slot-list display, and return
      *  to slot mode. Idx 0 = "None" → delete the binding. */
     private void commitAppPickerSelection() {
-        int kc = SHORTCUT_KEYCODES[keymapPickerSlotRow];
+        int kc = RemoteShortcutCatalog.KEYCODES[keymapPickerSlotRow];
         if (keymapPickerIdx <= 0) {
             keyMap.delete(kc);
         } else {
@@ -6971,7 +6890,7 @@ public class LauncherActivity extends Activity {
         // backgrounds. Most of those repaints are pure noise because
         // the package whose icon just landed isn't shown anywhere on
         // the slot card. The size of keyMap is bounded by the
-        // SHORTCUT_KEYCODES.length (6) so the inner scan is constant
+        // RemoteShortcutCatalog.KEYCODES.length (6) so the inner scan is constant
         // work per delivery.
         if (keymapMode == KEYMAP_MODE_SLOTS) {
             boolean bound = false;
@@ -8165,12 +8084,7 @@ public class LauncherActivity extends Activity {
      *  string resources. Called once from onCreate; the resulting array is
      *  read on every keymap-overlay open and on every picker-title rebuild. */
     private void initShortcutLabels() {
-        SHORTCUT_LABELS[0] = getString(R.string.key_red);
-        SHORTCUT_LABELS[1] = getString(R.string.key_green);
-        SHORTCUT_LABELS[2] = getString(R.string.key_yellow);
-        SHORTCUT_LABELS[3] = getString(R.string.key_blue);
-        SHORTCUT_LABELS[4] = getString(R.string.key_menu);
-        SHORTCUT_LABELS[5] = getString(R.string.key_subtitle);
+        shortcutCatalog.loadLabels(this);
     }
 
     private void initCaches() {
@@ -8526,14 +8440,14 @@ public class LauncherActivity extends Activity {
         // language (the dots would lose their identity).
         final int glyphColor = selected ? 0xFF111114 : 0xCCFFFFFF;
 
-        if (kind == GLYPH_DOT) {
+        if (kind == RemoteShortcutCatalog.GLYPH_DOT) {
             p.setStyle(Paint.Style.FILL);
             p.setColor(color);
             // 0.64 fraction of the half-width keeps the visible disc
             // at ~dp(7) inside the dp(11) container, matching the
             // pre-v1.3.2 dot diameter.
             c.drawCircle(cx, cy, Math.min(cx, cy) * 0.64f, p);
-        } else if (kind == GLYPH_HAMBURGER) {
+        } else if (kind == RemoteShortcutCatalog.GLYPH_HAMBURGER) {
             p.setStyle(Paint.Style.STROKE);
             p.setColor(glyphColor);
             // Stroke + line geometry tuned so the hamburger occupies

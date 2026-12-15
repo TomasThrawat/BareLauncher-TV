@@ -1,3 +1,5 @@
+import com.android.build.api.variant.FilterConfiguration.FilterType.ABI
+
 plugins {
     alias(libs.plugins.android.application)
 }
@@ -438,14 +440,10 @@ android {
         // under src/androidTest. JUnit 4 runner shipped with androidx.test.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // ABI cap for the shipped APK.
-        //
-        // Today the launcher is pure Java with zero native dependencies, so
-        // the produced APK has no `lib/` folder and a single binary already
-        // runs on every Android ABI. This `abiFilters` block is therefore a
-        // no-op against the current dependency set — but it is a defensive
-        // cap: if a future transitive dependency ever brings in a native
-        // library, R8 / AGP will package only the ABIs listed here.
+        // Native-library ABI cap. The app is currently pure Java with zero
+        // native dependencies, so this block only controls which ABIs could
+        // be packaged if a future dependency adds a .so file. The splits block
+        // below separately creates named APK outputs for the requested ABIs.
         //
         // ABIs we cap to:
         //   armeabi-v7a — 32-bit ARM (legacy Android TV boxes, ancient
@@ -479,6 +477,18 @@ android {
         // TV hardware ships it yet), mips* (long discontinued).
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+        }
+    }
+
+    // Build separate ABI outputs for ARMv7 and ARM64. x86_64 is retained
+    // as a CI-only split so the existing x86_64 emulator can run instrumentation.
+    // Keep the universal APK for the existing Downloader route and as a fallback.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a", "x86_64")
+            isUniversalApk = true
         }
     }
 
@@ -556,6 +566,26 @@ android {
         // than restructure, which would be far more invasive than the
         // saving justifies.
         disable += setOf("SyntheticAccessor")
+    }
+}
+
+// Distinct version codes let Android treat the per-ABI APKs as upgrades
+// while keeping the universal fallback at the base versionCode.
+val abiVersionCodes = mapOf(
+    "armeabi-v7a" to 1,
+    "arm64-v8a" to 2,
+    "x86_64" to 3
+)
+
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            val abi = output.filters.find { it.filterType == ABI }?.identifier
+            val abiCode = abiVersionCodes[abi]
+            if (abiCode != null) {
+                output.versionCode.set(abiCode * 1000 + (output.versionCode.get() ?: 0))
+            }
+        }
     }
 }
 
