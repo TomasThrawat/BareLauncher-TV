@@ -3,9 +3,15 @@ package com.bare.launcher;
 import static androidx.test.platform.app.InstrumentationRegistry.getInstrumentation;
 
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import android.app.Activity;
+import android.content.Intent;
 import android.view.View;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -79,4 +85,44 @@ public class LauncherSmokeTest {
             });
         }
     }
+    @Test
+    public void backupResultsAreHandledAfterActivityRecreation() {
+        try (ActivityScenario<LauncherActivity> scenario =
+                     ActivityScenario.launch(LauncherActivity.class)) {
+            scenario.recreate();
+            assertBackupResultRecreatesController(scenario, "REQ_BACKUP_EXPORT");
+
+            scenario.recreate();
+            assertBackupResultRecreatesController(scenario, "REQ_BACKUP_IMPORT");
+        }
+    }
+
+    private static void assertBackupResultRecreatesController(
+            ActivityScenario<LauncherActivity> scenario, String requestCodeFieldName) {
+        scenario.onActivity(activity -> {
+            try {
+                Field controllerField = LauncherActivity.class
+                        .getDeclaredField("settingsBackupController");
+                controllerField.setAccessible(true);
+                assertNull("backup controller should remain lazy until a result arrives",
+                        controllerField.get(activity));
+
+                Field requestCodeField = LauncherActivity.class
+                        .getDeclaredField(requestCodeFieldName);
+                requestCodeField.setAccessible(true);
+                int requestCode = requestCodeField.getInt(null);
+
+                Method onActivityResult = LauncherActivity.class.getDeclaredMethod(
+                        "onActivityResult", int.class, int.class, Intent.class);
+                onActivityResult.setAccessible(true);
+                onActivityResult.invoke(activity, requestCode, Activity.RESULT_CANCELED, null);
+
+                assertNotNull("backup controller should be recreated for " + requestCodeFieldName,
+                        controllerField.get(activity));
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError("Could not verify backup result handling", e);
+            }
+        });
+    }
+
 }

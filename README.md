@@ -10,7 +10,9 @@ A tiny, privacy-first home screen for Android TV, Google TV & Fire TV.
 No ads. No telemetry. No recommendations. Just your apps.
 
 [![Latest release](https://img.shields.io/github/v/release/f102mithunysypdlcjr-pixel/BareLauncherv3?style=for-the-badge&color=22c55e&label=latest)](../../releases/latest)
-[![Download APK](https://img.shields.io/badge/Download-APK-09090b?style=for-the-badge&logo=android&logoColor=22c55e)](../../releases/latest/download/BareLauncher.apk)
+[![ARMv7 APK](https://img.shields.io/badge/Download-ARMv7%20APK-09090b?style=for-the-badge&logo=android&logoColor=22c55e)](../../releases/latest/download/BareLauncher-armeabi-v7a.apk)
+[![ARM64 APK](https://img.shields.io/badge/Download-ARM64%20APK-09090b?style=for-the-badge&logo=android&logoColor=22c55e)](../../releases/latest/download/BareLauncher-arm64-v8a.apk)
+[![Universal APK](https://img.shields.io/badge/Download-Universal%20APK-09090b?style=for-the-badge&logo=android&logoColor=22c55e)](../../releases/latest/download/BareLauncher.apk)
 [![Downloader code 3465597](https://img.shields.io/badge/Downloader-3465597-FF6B2C?style=for-the-badge&logo=amazonfiretv&logoColor=white)](https://aftv.news/3465597)
 [![Website](https://img.shields.io/badge/Website-Live-3A86FF?style=for-the-badge)](https://f102mithunysypdlcjr-pixel.github.io/BareLauncherv3/)
 [![License](https://img.shields.io/badge/License-PolyForm%20NC%201.0-8b5cf6?style=for-the-badge)](./LICENSE)
@@ -81,14 +83,14 @@ Most TV launchers are heavy, online, and crowded with promotions. BareLauncher i
 
 ## Why it's so small
 
-**~140 KB**, one universal APK, every Android architecture. The size is a result of the engineering, not the goal:
+**~140 KB**, with separate ARMv7 and ARM64 APKs plus a universal fallback for the existing Downloader route. The app remains pure Java with no native libraries; ABI-specific outputs are separate release packages, not proof that the bytecode itself is CPU-locked. The size is a result of the engineering, not the goal:
 
 - Zero runtime AndroidX — no AppCompat, Material, RecyclerView, ConstraintLayout, Lifecycle.
 - Fully programmatic UI — no XML layouts, no inflated resource bloat.
 - Custom recycling shelf instead of `RecyclerView`.
 - R8 minification + resource shrinking on every release.
 - Pure Java; no Kotlin standard library shipped.
-- No native code, no `lib/` folder — same APK on ARMv7, ARMv8 and x86_64.
+- No native code and no `lib/` folder; the release provides ARMv7, ARM64, and universal APK packages.
 
 ---
 
@@ -117,8 +119,8 @@ Open the **Downloader** app (by AFTVnews) and enter the code below. It always in
 
 ### Or sideload the APK manually
 
-1. Download **[`BareLauncher.apk`](../../releases/latest/download/BareLauncher.apk)** from the latest release.
-2. Move it to your TV — USB stick, network share, or an app like *LocalSend*.
+1. Choose **[`BareLauncher-armeabi-v7a.apk`](../../releases/latest/download/BareLauncher-armeabi-v7a.apk)** for 32-bit ARM, or **[`BareLauncher-arm64-v8a.apk`](../../releases/latest/download/BareLauncher-arm64-v8a.apk)** for 64-bit ARM. The **[`universal APK`](../../releases/latest/download/BareLauncher.apk)** remains available if you are unsure.
+2. Move the APK to your TV — USB stick, network share, or an app like *LocalSend*.
 3. Allow installs from unknown sources when prompted.
 4. Open the APK and install.
 

@@ -322,9 +322,35 @@ jobs:
           mkdir -p "$HOME/gradle" && unzip -q /tmp/gradle.zip -d "$HOME/gradle"
           echo "$HOME/gradle/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
 
-      - name: Decode keystore
+      - name: Validate release signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > /tmp/release.jks
+          set -euo pipefail
+          missing=()
+          [[ -n "$KEYSTORE_BASE64" ]] || missing+=(KEYSTORE_BASE64)
+          [[ -n "$KEYSTORE_PASSWORD" ]] || missing+=(KEYSTORE_PASSWORD)
+          [[ -n "$KEY_ALIAS" ]] || missing+=(KEY_ALIAS)
+          [[ -n "$KEY_PASSWORD" ]] || missing+=(KEY_PASSWORD)
+          if (( ${#missing[@]} > 0 )); then
+            printf '::error::Missing required GitHub Actions repository secrets: %s\n' "${missing[*]}"
+            exit 1
+          fi
+
+      - name: Decode and verify keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > /tmp/release.jks
+          test -s /tmp/release.jks
+          keytool -list -keystore /tmp/release.jks \
+            -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
 
       - name: Generate Gradle wrapper
         working-directory: LauncherV15
@@ -343,17 +369,9 @@ jobs:
             -Pandroid.injected.signing.store.type=JKS \
             --no-daemon --stacktrace
 
-      # Rename the gradle-default `app-release.apk` to a single fixed
-      # filename, `BareLauncher.apk` — no version number in the name.
-      # This is deliberate: it's the one and only asset attached to each
-      # release, so there's never a choice of "which file do I download"
-      # on the Releases page, and it lets the website use GitHub's
-      # permanent redirect URL which always serves whatever release is
-      # currently marked "Latest":
-      #   https://github.com/<owner>/<repo>/releases/latest/download/BareLauncher.apk
-      # The actual version is still recorded in the release title/tag
-      # and CHANGELOG.md — just not in the filename.
-      - name: Rename APK
+      # Publish the two requested ARM builds plus the universal fallback.
+      # x86_64 is built for CI but intentionally not exposed as a public asset.
+      - name: Name release APKs
         id: apk
         working-directory: LauncherV15
         run: |
@@ -363,18 +381,24 @@ jobs:
             echo "Could not extract versionName from app/build.gradle.kts" >&2
             exit 1
           fi
-          SRC="app/build/outputs/apk/release/app-release.apk"
-          DST="app/build/outputs/apk/release/BareLauncher.apk"
-          mv "$SRC" "$DST"
+          OUT="app/build/outputs/apk/release"
+          cp "$OUT/app-armeabi-v7a-release.apk" "$OUT/BareLauncher-armeabi-v7a.apk"
+          cp "$OUT/app-arm64-v8a-release.apk" "$OUT/BareLauncher-arm64-v8a.apk"
+          cp "$OUT/app-universal-release.apk" "$OUT/BareLauncher.apk"
+          for apk in BareLauncher-armeabi-v7a.apk BareLauncher-arm64-v8a.apk BareLauncher.apk; do
+            test -s "$OUT/$apk" || { echo "Missing release output: $OUT/$apk" >&2; exit 1; }
+          done
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
-          echo "apk_path=LauncherV15/${DST}" >> "$GITHUB_OUTPUT"
-          ls -lh "$DST"
+          ls -lh "$OUT/BareLauncher-armeabi-v7a.apk" "$OUT/BareLauncher-arm64-v8a.apk" "$OUT/BareLauncher.apk"
 
-      - name: Upload signed APK
+      - name: Upload signed APKs
         uses: actions/upload-artifact@v4
         with:
           name: BareLauncher-release-${{ github.run_number }}
-          path: LauncherV15/app/build/outputs/apk/release/BareLauncher.apk
+          path: |
+            LauncherV15/app/build/outputs/apk/release/BareLauncher-armeabi-v7a.apk
+            LauncherV15/app/build/outputs/apk/release/BareLauncher-arm64-v8a.apk
+            LauncherV15/app/build/outputs/apk/release/BareLauncher.apk
           retention-days: 90
 
   # ──────────────────────────────────────────────────────────────────
@@ -460,14 +484,16 @@ jobs:
           cat release-notes.md
           echo "── end release notes ───────────────────────────────────"
 
-      - name: Verify APK is present
+      - name: Verify APKs are present
         run: |
           set -euo pipefail
-          if [ ! -f dist/BareLauncher.apk ]; then
-            echo "::error::dist/BareLauncher.apk not found in artifact download."
-            exit 1
-          fi
-          ls -lh dist/BareLauncher.apk
+          for apk in BareLauncher-armeabi-v7a.apk BareLauncher-arm64-v8a.apk BareLauncher.apk; do
+            if [ ! -s "dist/$apk" ]; then
+              echo "::error::dist/$apk not found in artifact download."
+              exit 1
+            fi
+          done
+          ls -lh dist/BareLauncher-armeabi-v7a.apk dist/BareLauncher-arm64-v8a.apk dist/BareLauncher.apk
 
       - name: Create GitHub Release
         env:
@@ -482,7 +508,7 @@ jobs:
           # of failing. `gh release create` would otherwise error out.
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists — uploading assets with --clobber."
-            gh release upload "$TAG" dist/BareLauncher.apk --clobber
+            gh release upload "$TAG" dist/BareLauncher-armeabi-v7a.apk dist/BareLauncher-arm64-v8a.apk dist/BareLauncher.apk --clobber
           else
             PRE_FLAG=()
             if [ "$PRERELEASE" = "true" ]; then
@@ -492,5 +518,7 @@ jobs:
               --title "BareLauncher $VER" \
               --notes-file release-notes.md \
               "${PRE_FLAG[@]}" \
+              dist/BareLauncher-armeabi-v7a.apk \
+              dist/BareLauncher-arm64-v8a.apk \
               dist/BareLauncher.apk
           fi
