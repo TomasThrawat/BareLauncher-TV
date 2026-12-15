@@ -7991,8 +7991,13 @@ public class LauncherActivity extends Activity {
     @Override @SuppressWarnings("deprecation")
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (settingsBackupController != null
-                && settingsBackupController.onActivityResult(req, res, data)) return;
+        // The document picker may outlive this Activity instance. Recreate the
+        // stateless controller when its result returns so Activity recreation
+        // cannot drop an export/import result.
+        if (req == REQ_BACKUP_EXPORT || req == REQ_BACKUP_IMPORT) {
+            settingsBackupController().onActivityResult(req, res, data);
+            return;
+        }
         if (req == REQ_PICK_WP && res == RESULT_OK && data != null) {
             Uri uri = data.getData();
             if (uri != null) {
