@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Choose a device-supported video as the launcher wallpaper; playback is muted, loops automatically, and pauses while the launcher is not visible.
+
 All notable changes to BareLauncher land here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)

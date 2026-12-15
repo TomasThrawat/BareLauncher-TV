@@ -65,7 +65,9 @@
     <string name="toast_input_unavailable">Can\'t switch to this input</string>
     <string name="toast_no_file_picker">No file picker available</string>
     <string name="toast_wallpaper_load_failed">Could not load wallpaper</string>
-    <string name="toast_wallpaper_no_permission">Could not get permission for this image</string>
+    <string name="toast_wallpaper_unsupported">Choose an image or a supported video file</string>
+    <string name="toast_wallpaper_video_failed">Could not play this video. Try another MP4 file</string>
+    <string name="toast_wallpaper_no_permission">Could not get permission for this wallpaper</string>
     <!-- %1$s is the user-visible label of the app being uninstalled. -->
     <string name="toast_cannot_uninstall">Cannot uninstall %1$s</string>
 
